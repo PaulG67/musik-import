@@ -153,6 +153,8 @@ def delete_import(key: str, rels: list[str]) -> dict:
             removed.append(path.name)
         if removed:
             _log("info", "Aus dem Import gelöscht: " + ", ".join(removed))
+            if _cleanup_master(group):
+                _log("info", f"{key}: Ordner und Begleitdateien aus dem Import entfernt")
 
         def mut(data):
             data["items"].pop(key, None)
@@ -377,6 +379,8 @@ def _commit(group, decisions, cover: bytes | None, settings: dict, source, index
         return {"status": "error", "count": 0, "message": message}
     moved = []
     kept = []
+    discarded = []
+    auto_delete = str(settings.get("delete_worse") or "auto") == "auto"
     try:
         for item in decisions:
             path: Path = item["path"]
@@ -405,7 +409,11 @@ def _commit(group, decisions, cover: bytes | None, settings: dict, source, index
                 new_quality = read_quality(path)
                 old_quality = read_quality(existing)
                 if not is_better(new_quality, old_quality):
-                    kept.append(_kept_row(music, item, existing, new_quality, old_quality))
+                    if auto_delete:
+                        _drop_import_file(path)
+                        discarded.append(_kept_row(music, item, existing, new_quality, old_quality, stay=False))
+                    else:
+                        kept.append(_kept_row(music, item, existing, new_quality, old_quality))
                     continue
                 replaced = existing
             else:
@@ -452,6 +460,19 @@ def _commit(group, decisions, cover: bytes | None, settings: dict, source, index
                 }
             )
 
+        for row in discarded:
+            name = row["file"]["name"]
+            note = row["file"].get("note") or "schon in der Bibliothek"
+            data["log"].append(
+                {
+                    "time": now(),
+                    "level": "info",
+                    "message": f"{name}: {note}",
+                    "src": name,
+                    "dest": row["file"].get("existing") or "",
+                }
+            )
+
     update(mut)
     if kept:
         files = [item["file"] for item in kept]
@@ -471,9 +492,23 @@ def _commit(group, decisions, cover: bytes | None, settings: dict, source, index
         message = reason
         if moved:
             message = f"{len(moved)} Datei(en) einsortiert. {reason}"
+        if discarded:
+            message = f"{len(discarded)} Datei(en) aus dem Import entfernt. {message}"
         return {"status": "duplicate", "count": len(moved), "kept": len(kept), "message": message}
+    if _cleanup_master(group):
+        _log("info", f"{group['key']}: Ordner und Begleitdateien aus dem Import entfernt")
+    if discarded and not moved:
+        message = (
+            discarded[0]["file"]["note"] + " Aus dem Import entfernt."
+            if len(discarded) == 1
+            else f"{len(discarded)} Titel waren schon in der Bibliothek und wurden aus dem Import entfernt."
+        )
+        return {"status": "removed", "count": 0, "kept": 0, "removed": len(discarded), "message": message}
     status = "moved" if moved else "empty"
-    return {"status": status, "count": len(moved), "kept": 0, "message": f"{len(moved)} Datei(en) einsortiert" if moved else ""}
+    message = f"{len(moved)} Datei(en) einsortiert" if moved else ""
+    if discarded:
+        message = f"{message}. {len(discarded)} schlechtere Datei(en) aus dem Import entfernt.".strip()
+    return {"status": status, "count": len(moved), "kept": 0, "removed": len(discarded), "message": message}
 
 
 def _attach_lyrics(item, merged: Tags, settings: dict, source) -> str:
@@ -664,15 +699,18 @@ def _public_row(item, *, note: str, existing: str, duplicate: bool) -> dict:
     }
 
 
-def _kept_row(music: Path, item, existing: Path, new_quality, old_quality) -> dict:
+def _kept_row(music: Path, item, existing: Path, new_quality, old_quality, *, stay: bool = True) -> dict:
     try:
         rel = existing.relative_to(music).as_posix()
     except ValueError:
         rel = existing.name
     new_label = quality_label(item["path"].suffix, new_quality)
     old_label = quality_label(existing.suffix, old_quality)
-    note = f"Schon vorhanden ({old_label}): {rel}. Diese Datei hat {new_label} und bleibt im Import."
-    return _public_row(item, note=note, existing=rel, duplicate=True)
+    if stay:
+        note = f"Schon vorhanden ({old_label}): {rel}. Diese Datei hat {new_label} und bleibt im Import."
+    else:
+        note = f"Schon vorhanden ({old_label}): {rel}. Diese Datei hat {new_label} und wurde aus dem Import entfernt."
+    return _public_row(item, note=note, existing=rel, duplicate=stay)
 
 
 def _blocked_row(item, dest: Path) -> dict:
@@ -845,6 +883,84 @@ def _write_cover_file(folder: Path, cover: bytes) -> None:
     target = folder / name
     target.write_bytes(cover)
     hand_over(target)
+
+
+def _drop_import_file(path: Path) -> None:
+    if not _in_import(path):
+        return
+    if path.is_file():
+        path.unlink()
+    sidecar = path.with_suffix(".lrc")
+    if sidecar.is_file() and _in_import(sidecar):
+        sidecar.unlink()
+
+
+def _cleanup_master(group: dict) -> bool:
+    folder = _master_dir(group)
+    if folder is None or not folder.is_dir():
+        return False
+    if _folder_has_audio(folder):
+        return False
+    root = import_dir().resolve()
+    try:
+        children = sorted(folder.rglob("*"), key=lambda item: len(item.parts), reverse=True)
+    except OSError:
+        return False
+    for path in children:
+        try:
+            resolved = path.resolve()
+        except OSError:
+            continue
+        if resolved != folder and folder not in resolved.parents:
+            continue
+        if root not in resolved.parents:
+            continue
+        try:
+            if path.is_symlink() or path.is_file():
+                path.unlink()
+            elif path.is_dir():
+                path.rmdir()
+        except OSError:
+            logger.exception("Begleitdatei bleibt liegen: %s", path)
+            return False
+    try:
+        folder.rmdir()
+    except OSError:
+        logger.exception("Importordner bleibt liegen: %s", folder)
+        return False
+    return True
+
+
+def _master_dir(group: dict) -> Path | None:
+    if group.get("single"):
+        return None
+    root = import_dir().resolve()
+    folder = (import_dir() / str(group.get("key") or "")).resolve()
+    if folder == root or root not in folder.parents:
+        return None
+    try:
+        parts = folder.relative_to(root).parts
+    except ValueError:
+        return None
+    if any(part in IGNORED_DIRS or part.startswith(".") for part in parts):
+        return None
+    return folder
+
+
+def _folder_has_audio(folder: Path) -> bool:
+    root = import_dir().resolve()
+    try:
+        paths = folder.rglob("*")
+    except OSError:
+        return True
+    for path in paths:
+        try:
+            if _is_import_audio(root, path):
+                return True
+        except ValueError:
+            if path.is_file() and path.suffix.lower() in AUDIO_EXT:
+                return True
+    return False
 
 
 def _sideline(path: Path, folder: str, key: str) -> None:

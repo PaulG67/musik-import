@@ -25,6 +25,10 @@ def test_health_and_settings(tmp_path, monkeypatch):
     assert saved.status_code == 200
     assert saved.json["layout"] == "artist_album_year"
     assert saved.json["auto_move"] is False
+    assert saved.json["delete_worse"] == "auto"
+
+    manual = client.post("/api/settings", json={"delete_worse": "manual"})
+    assert manual.json["delete_worse"] == "manual"
     assert saved.json["navidrome_password_set"] is True
     assert "navidrome_password" not in saved.json
 

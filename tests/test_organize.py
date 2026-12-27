@@ -133,6 +133,7 @@ def _filing(**extra):
         "write_cover_file": False,
         "overwrite_tags": False,
         "auto_move": True,
+        "delete_worse": "auto",
         "min_score": 70,
         "prefer_existing": True,
         "scan_after_import": False,
@@ -183,7 +184,7 @@ def test_worse_song_stays_in_import(roots, monkeypatch):
             "01 - Rolling in the Deep.mp3": Quality(bitrate=320_000),
         },
     )
-    result = process_group(collect_groups()[0], _filing(), FakeSource(), trust=False)
+    result = process_group(collect_groups()[0], _filing(delete_worse="manual"), FakeSource(), trust=False)
     assert result["status"] == "duplicate"
     assert "320 kbit/s" in result["message"]
     assert "128 kbit/s" in result["message"]
@@ -194,6 +195,74 @@ def test_worse_song_stays_in_import(roots, monkeypatch):
     delete_import(group["key"], [group["files"][0]["rel"]])
     assert not fresh.exists()
     assert library.is_file()
+
+
+def test_worse_song_is_removed_with_album_folder(roots, monkeypatch):
+    imported, music = roots
+    library = music / "Adele" / "21" / "01 - Rolling in the Deep.mp3"
+    write_tags(
+        library,
+        Tags(title="Rolling in the Deep", artist="Adele", album="21", albumartist="Adele", track=1, lyrics="alt"),
+        cover=None,
+        only_missing=False,
+    )
+    album = imported / "Adele - 21"
+    album.mkdir()
+    fresh = album / "neu.mp3"
+    write_tags(
+        fresh,
+        Tags(title="Rolling in the Deep", artist="Adele", album="21", albumartist="Adele", track=1, lyrics="neu"),
+        cover=None,
+        only_missing=False,
+    )
+    (album / "cover.jpg").write_bytes(b"\xff\xd8\xff" + b"\x11" * 32 + b"\xff\xd9")
+    (album / "info.txt").write_text("download", encoding="utf-8")
+    _qualities(
+        monkeypatch,
+        {
+            "neu.mp3": Quality(bitrate=128_000),
+            "01 - Rolling in the Deep.mp3": Quality(bitrate=320_000),
+        },
+    )
+    result = process_group(collect_groups()[0], _filing(), FakeSource(), trust=False)
+    assert result["status"] == "removed"
+    assert "entfernt" in result["message"]
+    assert not fresh.exists()
+    assert not album.exists()
+    assert library.is_file()
+    assert read_tags(library).lyrics == "alt"
+    assert inbox()["groups"] == []
+
+
+def test_equal_song_is_removed(roots, monkeypatch):
+    imported, music = roots
+    library = music / "Adele" / "21" / "01 - Rolling in the Deep.mp3"
+    write_tags(
+        library,
+        Tags(title="Rolling in the Deep", artist="Adele", album="21", albumartist="Adele", track=1, lyrics="alt"),
+        cover=None,
+        only_missing=False,
+    )
+    fresh = imported / "neu.mp3"
+    write_tags(
+        fresh,
+        Tags(title="Rolling in the Deep", artist="Adele", album="21", albumartist="Adele", track=1, lyrics="neu"),
+        cover=None,
+        only_missing=False,
+    )
+    _qualities(
+        monkeypatch,
+        {
+            "neu.mp3": Quality(bitrate=320_000),
+            "01 - Rolling in the Deep.mp3": Quality(bitrate=320_000),
+        },
+    )
+    result = process_group(collect_groups()[0], _filing(), FakeSource(), trust=False)
+    assert result["status"] == "removed"
+    assert not fresh.exists()
+    assert library.is_file()
+    assert read_tags(library).lyrics == "alt"
+    assert inbox()["groups"] == []
 
 
 def test_better_song_replaces_existing(roots, monkeypatch):
@@ -279,6 +348,7 @@ def test_unwritable_library_stays_explained(roots, monkeypatch):
             "write_cover_file": False,
             "overwrite_tags": False,
             "auto_move": True,
+            "delete_worse": "auto",
             "min_score": 70,
             "prefer_existing": True,
             "scan_after_import": False,

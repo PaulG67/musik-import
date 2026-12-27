@@ -18,6 +18,7 @@ DEFAULTS = {
     "write_cover_file": True,
     "overwrite_tags": False,
     "auto_move": True,
+    "delete_worse": "auto",
     "min_score": 70,
     "prefer_existing": True,
     "scan_after_import": True,
@@ -126,6 +127,8 @@ def _coerce(data: dict) -> dict:
         out["stable_seconds"] = 8
     layout = str(out.get("layout") or "artist_year_album")
     out["layout"] = layout if layout in _LAYOUTS else "artist_year_album"
+    delete_worse = str(out.get("delete_worse") or "auto").strip().lower()
+    out["delete_worse"] = delete_worse if delete_worse in {"auto", "manual"} else "auto"
     out["custom_pattern"] = str(out.get("custom_pattern") or DEFAULTS["custom_pattern"]).strip()
     for key in ("navidrome_url", "navidrome_user", "navidrome_password", "acoustid_api_key"):
         out[key] = str(out.get(key) or "").strip()

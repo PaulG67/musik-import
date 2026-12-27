@@ -248,6 +248,16 @@
               <span><strong>Automatisch verschieben</strong><small>Nur bei sicherer Zuordnung. Sonst bleibt die Musik im Eingang.</small></span>
               <input type="checkbox" name="auto_move" />
             </label>
+          </div>
+          <div class="field" style="margin-top: .9rem">
+            <label for="delete_worse">Schlechtere Kopien</label>
+            <select id="delete_worse" name="delete_worse">
+              <option value="auto">Automatisch löschen</option>
+              <option value="manual">Manuell löschen</option>
+            </select>
+            <p class="hint">Ist derselbe Titel schon in der Bibliothek und die neue Datei nicht besser, verschwindet sie aus der Liste und aus dem Import. Beim automatischen Löschen wird der Albumordner mit Cover und anderen Begleitdateien mit entfernt, sobald keine Musik mehr darin liegt. Manuell bleibt die Datei in der Liste, bis du sie löschst.</p>
+          </div>
+          <div class="toggles">
             <label class="toggle">
               <span><strong>Bestehendes Album verwenden</strong><small>Titel kommen in den Ordner, der schon unter dem Interpreten liegt.</small></span>
               <input type="checkbox" name="prefer_existing" />
@@ -598,6 +608,7 @@
       }
       select.value = current.layout;
       document.getElementById("custom_pattern").value = current.custom_pattern || "";
+      document.getElementById("delete_worse").value = current.delete_worse === "manual" ? "manual" : "auto";
       for (const name of ["auto_move", "prefer_existing", "fetch_cover", "embed_cover", "write_cover_file", "fetch_lyrics", "overwrite_tags", "scan_after_import", "watch"]) {
         const input = document.querySelector(`[name="${name}"]`);
         if (input) input.checked = !!current[name];
@@ -646,6 +657,7 @@
       const payload = {
         layout: form.layout.value,
         custom_pattern: form.custom_pattern.value,
+        delete_worse: form.delete_worse.value,
         min_score: Number(form.min_score.value),
         stable_seconds: Number(form.stable_seconds.value),
         navidrome_url: form.navidrome_url.value,
